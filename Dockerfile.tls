@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Build the Go binary
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
+# Build the Go binary. Go 1.25 reached end of life when 1.27 came out (2026-08),
+# so a 1.25 build carries known standard-library vulnerabilities in crypto/tls and
+# net/http, which both binaries use. Pinned by index digest.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -17,7 +19,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # scripts/fetch-certifier.sh (or `make certifier-src`) to populate this path
 # before building. The published certifier image ships only the server binary,
 # so the CLI has to be built from source.
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS certifier-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS certifier-builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -34,9 +36,10 @@ FROM alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c
 COPY --from=builder /check-quip /usr/local/bin/check-quip
 COPY --from=certifier-builder /certifier /usr/local/bin/certifier
 
-# Install nginx and envsubst. 1.30.7 carries the 2026-11-18 security fixes, so
+# Install nginx, envsubst, and openssl, which entrypoint.sh uses to read the
+# served cert's key type. nginx 1.30.7 carries the 2026-11-18 security fixes, so
 # refuse to build on anything older.
-RUN apk add --no-cache nginx gettext \
+RUN apk add --no-cache nginx gettext openssl \
     && [ "$(apk version -t "$(apk info -e -v nginx | sed 's/^nginx-//')" 1.30.7-r0)" != "<" ]
 
 # Stash the system trust store outside /etc/ssl. Flux mounts the app volume at

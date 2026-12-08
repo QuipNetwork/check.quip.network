@@ -12,7 +12,7 @@ TLS_IMAGE := check-quip-tls
 TLS_PLATFORM := linux/amd64
 CERTIFIER_REF ?= v0.1.0
 
-.PHONY: build run test clean buildx vet certifier-src build-tls
+.PHONY: build run test clean buildx vet certifier-src build-tls test-tls
 
 build:
 	docker build -t $(IMAGE) .
@@ -29,6 +29,11 @@ certifier-src:
 build-tls: certifier-src
 	docker build --platform $(TLS_PLATFORM) --provenance=false --sbom=false \
 		-f Dockerfile.tls -t $(TLS_IMAGE) .
+
+# Real-image test of the cert handling: nginx, the Go service and the renewal
+# loop, with a stub certifier, so nothing leaves this machine.
+test-tls: build-tls
+	IMAGE=$(TLS_IMAGE) sh tests/tls/e2e.sh
 
 run:
 	docker run -d --name $(CONTAINER) -p $(PORT):8080 $(IMAGE)

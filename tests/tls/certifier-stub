@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Stand-in for the certifier CLI in tests/tls/e2e.sh, mounted over the real one so no test
+# ever reaches the certifier server. /stub/mode picks what happens:
+#   notdue (default)  renew exits 0 and writes nothing, as the real one does on a fresh cert;
+#                     an issue in this mode is a test bug, so it fails loudly
+#   valid             installs the prepared /stub/new/<domain>.crt and .key
+#   garbage           writes files nginx will reject
+#   fail              exits 1, as on a 403 from the server
+# /stub/delay, if present, holds the seconds to wait first, as a slow issuance would.
+
+sub=$1
+shift
+domain= out= kt=none prev=
+for a in "$@"; do
+    case "$prev" in
+        --domain) domain=$a ;;
+        --out) out=$a ;;
+        --key-type) kt=$a ;;
+    esac
+    prev=$a
+done
+
+mode=$(cat /stub/mode 2>/dev/null || echo notdue)
+[ -s /stub/delay ] && sleep "$(cat /stub/delay)"
+echo "certifier $sub --domain $domain --key-type $kt ($mode)" >> /stub/calls
+
+case "$mode" in
+    notdue)
+        if [ "$sub" = renew ]; then
+            echo "not due for renewal (89 days remaining)"
+            exit 0
+        fi
+        echo "certifier-stub: issue called in notdue mode" >&2
+        exit 1
+        ;;
+    valid)
+        cp "/stub/new/$domain.crt" "$out/$domain.crt"
+        cp "/stub/new/$domain.key" "$out/$domain.key"
+        echo issuer > "$out/$domain.issuer.crt"
+        ;;
+    garbage)
+        echo not-a-cert > "$out/$domain.crt"
+        echo not-a-key > "$out/$domain.key"
+        ;;
+    fail)
+        echo 'ERROR issue cert err="server returned status 403: forbidden: IP not allowed"' >&2
+        exit 1
+        ;;
+esac
