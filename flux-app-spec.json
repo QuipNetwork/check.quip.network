@@ -7,7 +7,7 @@
     {
       "name": "check",
       "description": "check.quip.network diagnostic service with TLS via certifier",
-      "repotag": "registry.gitlab.com/quip.network/check.quip.network:tls-e5dec5a-amd64@sha256:d074ddbd99e097d5e38bafd00465575586641aacbc3ea09ea3fa0cf0da32e297",
+      "repotag": "registry.gitlab.com/quip.network/check.quip.network:tls-49f6f60-amd64@sha256:e2b8e5b0cfbee17d589a9d8dfac6e9194acaa52bb10471e9183200e41396e776",
       "ports": [
         443,
         80
