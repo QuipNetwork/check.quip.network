@@ -85,6 +85,11 @@ health() {
     curl -sk -m 5 -o /dev/null -w '%{http_code}' --resolve "$DOMAIN:$P443:127.0.0.1" "https://$DOMAIN:$P443/health"
 }
 healthy() { [ "$(health)" = 200 ]; }
+# hsts URL: every Strict-Transport-Security value in the response, joined with '|'.
+hsts() {
+    curl -sk -m 5 -o /dev/null -D - --resolve "$DOMAIN:$P443:127.0.0.1" -H "Host: $DOMAIN" "$1" \
+        | tr -d '\r' | sed -n 's/^[Ss]trict-[Tt]ransport-[Ss]ecurity: //p' | paste -sd'|' -
+}
 nginx_pid() { docker exec "$C" cat /run/nginx.pid 2>/dev/null; }
 
 echo "== The image's certifier"
@@ -113,6 +118,9 @@ wait_for 30 healthy && ok "the service answers through nginx" || bad "the servic
 has "ML-KEM hybrid key exchange is negotiated" "Negotiated TLS1.3 group: X25519MLKEM768" "$(tls -groups X25519MLKEM768 -tls1_3)"
 has "TLS 1.2 still works with the RSA cert" "ECDHE-RSA-" "$(tls -tls1_2 | grep -E '^ *Cipher *:')"
 check "port 80 redirects to https" 301 "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" "http://127.0.0.1:$P80/")"
+check "one HSTS header on a 200" "max-age=31536000" "$(hsts "https://$DOMAIN:$P443/health")"
+check "one HSTS header on a 404" "max-age=31536000" "$(hsts "https://$DOMAIN:$P443/")"
+check "port 80 sends no HSTS" "" "$(hsts "http://127.0.0.1:$P80/")"
 check "the trust store is refreshed from the image" same \
     "$(docker exec "$C" sh -c 'cmp -s /opt/ssl-defaults/cert.pem /etc/ssl/cert.pem && cmp -s /opt/ssl-defaults/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt && echo same')"
 check "the key is private" 600 "$(stat -c %a "$WORK/vol/$DOMAIN.key")"
