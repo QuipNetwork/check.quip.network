@@ -19,7 +19,8 @@ wipe_volume() {
     docker run --rm --entrypoint sh -v "$WORK":/w "$IMAGE" -c 'rm -rf /w/vol/* /w/vol/.[!.]*' >/dev/null 2>&1
 }
 cleanup() {
-    docker rm -f "$C" >/dev/null 2>&1
+    docker rm -f "$C" "$C-fdc" >/dev/null 2>&1
+    docker network rm "$C" >/dev/null 2>&1
     docker run --rm --entrypoint sh -v "$WORK":/w "$IMAGE" -c 'rm -rf /w/vol /w/stub /w/real' >/dev/null 2>&1
     rm -rf "$WORK"
 }
@@ -63,11 +64,12 @@ ports() {
     P443=$(docker port "$C" 443/tcp | head -1 | sed 's/.*://')
     P80=$(docker port "$C" 80/tcp | head -1 | sed 's/.*://')
 }
+# start [docker run options...]: they come last, so they can override the defaults here.
 start() {
     docker rm -f "$C" >/dev/null 2>&1
-    docker run -d --name "$C" -e CHECK_RENEW_INTERVAL=5 -e CERTIFIER_TOKEN=SECRET_CERT_TEST \
+    docker run -d --name "$C" -e CHECK_RENEW_INTERVAL=5 -e CHECK_RETRY_INTERVAL=5 -e CERTIFIER_TOKEN=SECRET_CERT_TEST \
         -v "$WORK/vol":/etc/ssl -v "$WORK/stub":/stub -v "$HERE/certifier-stub":/usr/local/bin/certifier:ro \
-        -p 127.0.0.1::443 -p 127.0.0.1::80 "$IMAGE" >/dev/null
+        -p 127.0.0.1::443 -p 127.0.0.1::80 "$@" "$IMAGE" >/dev/null
     ports
 }
 
@@ -179,6 +181,52 @@ wait_for 40 org_is fresh && ok "the loop issues a cert and starts nginx" || bad 
 mode notdue
 has "with an RSA key" "certifier issue --domain $DOMAIN --key-type rsa-3072 (valid)" "$(calls)"
 wait_for 30 healthy && ok "the service answers through nginx" || bad "the service answers through nginx" 200 "$(health)"
+
+has "without a token it says DNS won't follow" "No FDC_TOKEN" "$(applog)"
+
+echo "== A move to a new node: DNS follows, and the certificate comes soon after"
+docker rm -f "$C" >/dev/null 2>&1
+wipe_volume
+registered() { cat "$WORK/stub/registered" 2>/dev/null; }
+registered_n() { registered | wc -l | tr -d ' '; }
+registered_more_than() { [ "$(registered_n)" -gt "$1" ]; }
+docker network create "$C" >/dev/null
+docker run -d --name "$C-fdc" --network "$C" -v "$WORK/stub":/stub -v "$HERE/controller-stub":/controller-stub:ro \
+    --entrypoint nc "$IMAGE" -lk -p 8445 -e /controller-stub >/dev/null
+mode fail
+: > "$WORK/stub/calls"
+# The renewal interval is an hour here, so only the short retry can bring TLS up.
+start --network "$C" -e CHECK_RENEW_INTERVAL=3600 -e CHECK_RETRY_INTERVAL=2 -e CHECK_HEARTBEAT_INTERVAL=1 \
+    -e FLUX_NODE_HOST_IP=203.0.113.7 -e FDC_TOKEN=SECRET_FDC_TEST -e "FDC_BASE=http://$C-fdc:8445"
+wait_for 20 registered_more_than 2 && ok "it keeps reporting its IP before TLS is up" || bad "it keeps reporting its IP before TLS is up" "3 or more reports" "$(registered); $(applog | tail -5)"
+check "the report is what the controller expects" \
+    "POST /register HTTP/1.1 | Bearer SECRET_FDC_TEST | {\"name\":\"$DOMAIN\",\"ip\":\"203.0.113.7\"}" "$(registered | head -1)"
+check "a steady report is logged once" 1 "$(applog | grep -cF '[dns] Reported 203.0.113.7')"
+wait_for 20 log_has "trying again in 4 s" && ok "the certificate retries back off" || bad "the certificate retries back off" "trying again in 4 s" "$(applog | tail -5)"
+prepare moved
+mode valid
+wait_for 30 org_is moved && ok "a retry gets the certificate and starts nginx" || bad "a retry gets the certificate and starts nginx" moved "$(served_org); $(applog | tail -5)"
+_calls=$(calls | wc -l)
+sleep 5
+check "with a certificate the short retry stops" "$_calls" "$(calls | wc -l)"
+echo 401 > "$WORK/stub/fdc-code"
+wait_for 15 log_has "failed (HTTP 401)" && ok "a refused report is logged" || bad "a refused report is logged" "HTTP 401" "$(applog | tail -5)"
+_n=$(registered_n)
+wait_for 15 registered_more_than "$_n" && ok "and it keeps trying" || bad "and it keeps trying" "more than $_n reports" "$(registered_n)"
+check "the service still answers" 200 "$(health)"
+docker rm -f "$C-fdc" >/dev/null 2>&1
+wait_for 30 log_has "failed (HTTP 000)" && ok "an unreachable controller is logged" || bad "an unreachable controller is logged" "HTTP 000" "$(applog | tail -5)"
+check "and changes nothing for the service" 200 "$(health)"
+hasnt "no controller token in the log" "SECRET_FDC" "$(applog)"
+hasnt "no certifier token in this log either" "SECRET_CERT" "$(applog)"
+hasnt "no shell errors in this log" "entrypoint.sh: line" "$(applog)"
+
+echo "== A bad node IP: said once, never reported"
+rm -f "$WORK/stub/registered" "$WORK/stub/fdc-code"
+start -e FLUX_NODE_HOST_IP=not-an-ip -e FDC_TOKEN=SECRET_FDC_TEST -e "FDC_BASE=http://127.0.0.1:9" -e CHECK_HEARTBEAT_INTERVAL=1
+wait_for 20 log_has "is not an IPv4 address" && ok "it says DNS won't follow" || bad "it says DNS won't follow" "not an IPv4 address" "$(applog | tail -5)"
+wait_for 30 healthy && ok "the service still comes up" || bad "the service still comes up" 200 "$(health)"
+hasnt "nothing is reported" "[dns] Report" "$(applog)"
 
 echo "== Logs"
 hasnt "no certifier token in the log" "SECRET_CERT" "$(applog)"

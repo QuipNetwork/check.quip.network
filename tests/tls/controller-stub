@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Stand-in for flux-dns-controller in tests/tls/e2e.sh. `nc -lk -e` runs it once per
+# connection. It adds one line per request to /stub/registered (request line,
+# Authorization header, body) and answers with the status in /stub/fdc-code (default 200).
+cr=$(printf '\r')
+read -r request
+len=0 auth=none
+while read -r line; do
+    line=${line%"$cr"}
+    [ -n "$line" ] || break
+    case "$line" in
+        [Cc]ontent-[Ll]ength:*) len=${line#*: } ;;
+        [Aa]uthorization:*) auth=${line#*: } ;;
+    esac
+done
+body=$(head -c "$len")
+echo "${request%"$cr"} | $auth | $body" >> /stub/registered
+printf 'HTTP/1.1 %s Stub\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$(cat /stub/fdc-code 2>/dev/null || echo 200)"

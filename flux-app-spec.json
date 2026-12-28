@@ -19,7 +19,8 @@
       "environmentParameters": [
         "CHECK_DOMAIN=check.quip.network",
         "CERTIFIER_HOSTNAME=certifier.quip.network:9443",
-        "CERTIFIER_TOKEN=<certifier-token>"
+        "CERTIFIER_TOKEN=<certifier-token>",
+        "FDC_TOKEN=<dns-controller-token>"
       ],
       "commands": [],
       "containerPorts": [

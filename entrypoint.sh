@@ -13,6 +13,16 @@ CERT_KEY_TYPE=rsa-3072
 # `certifier renew` only contacts the server within 30 days of expiry, so a
 # check twice a day costs nothing.
 RENEW_INTERVAL="${CHECK_RENEW_INTERVAL:-43200}"
+# With no certificate at all, the service is down, so ask again much sooner: after
+# 3 minutes, then twice as long each time, up to an hour. The first call after a
+# move to a new node is always refused, because the name still points at the old
+# one. 3 minutes is enough for the record to change and its 60 s TTL to run out.
+RETRY_INTERVAL="${CHECK_RETRY_INTERVAL:-180}"
+RETRY_MAX=3600
+# Our DNS controller. It holds the DNSimple token and points DOMAIN at the address
+# this container reports. FDC_TOKEN is good for this one name only.
+FDC_BASE="${FDC_BASE:-https://dns-controller.quip.network:8445}"
+HEARTBEAT_INTERVAL="${CHECK_HEARTBEAT_INTERVAL:-60}"
 
 # --- Replace the system trust store with the image's on every boot ---
 # /etc/ssl is the app's persistent volume, and it shadows the image's own
@@ -135,6 +145,49 @@ start_or_reload_nginx() {
     fi
 }
 
+# --- DNS: keep the name on the node this container runs on (QUI-2866) ---
+
+# report_ip IP: tell the controller where we are, and print the HTTP status (000 if
+# there was no answer). The token goes in through stdin, so it never shows up in a
+# process list or a log.
+report_ip() {
+    printf 'header = "Authorization: Bearer %s"\n' "${FDC_TOKEN}" |
+        curl -sS -m 10 -K - -o /dev/null -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' \
+            -d "{\"name\":\"${DOMAIN}\",\"ip\":\"$1\"}" "${FDC_BASE}/register" 2>/dev/null
+}
+
+# heartbeat_loop: report every HEARTBEAT_INTERVAL, whether or not TLS is up, because
+# a new node gets its certificate only after the name points at it. A failed report
+# changes nothing: DNS keeps its last value. Only a change of result is logged.
+heartbeat_loop() {
+    # FluxOS sets this in every container. Other services learn their address from
+    # our own /ip, which is no use here: it can't answer until this has worked.
+    if ! printf '%s\n' "${FLUX_NODE_HOST_IP:-}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+        echo "[dns] FLUX_NODE_HOST_IP is not an IPv4 address; DNS won't follow this container."
+        return
+    fi
+    _hb_last=
+    while :; do
+        _hb_code=$(report_ip "${FLUX_NODE_HOST_IP}")
+        if [ "${_hb_code}" != "${_hb_last}" ]; then
+            if [ "${_hb_code}" = 200 ]; then
+                echo "[dns] Reported ${FLUX_NODE_HOST_IP} for ${DOMAIN}."
+            else
+                echo "[dns] Reporting ${FLUX_NODE_HOST_IP} failed (HTTP ${_hb_code:-000}); DNS keeps its last value, and this tries again."
+            fi
+            _hb_last=${_hb_code}
+        fi
+        sleep "${HEARTBEAT_INTERVAL}"
+    done
+}
+
+if [ -n "${FDC_TOKEN:-}" ]; then
+    heartbeat_loop &
+else
+    echo "[dns] No FDC_TOKEN; DNS won't follow this container if it moves."
+fi
+
 # The container's /run survives a restart, so a pid file from the last run can
 # name an unrelated process now. Nothing has started nginx yet in this one.
 rm -f /run/nginx.pid
@@ -149,16 +202,25 @@ else
     echo "[entrypoint] No cert yet; Nginx starts once the certifier answers."
 fi
 
-# --- Certificate loop: now, then every RENEW_INTERVAL ---
+# --- Certificate loop: now, then every RENEW_INTERVAL, or sooner without a cert ---
 # The cert used to be checked only at container start, so a container that ran
 # for 90 days served an expired one. Each pass issues, re-issues or renews as
 # needed, reloads nginx after a new cert, and starts nginx if it isn't up.
 (
+    _retry=${RETRY_INTERVAL}
     while :; do
         if cert_cycle || { [ -s "${CERT_FILE}" ] && ! nginx_running; }; then
             start_or_reload_nginx
         fi
-        sleep "${RENEW_INTERVAL}"
+        if [ -s "${CERT_FILE}" ]; then
+            _retry=${RETRY_INTERVAL}
+            sleep "${RENEW_INTERVAL}"
+        else
+            echo "[cert] Still no certificate; trying again in ${_retry} s."
+            sleep "${_retry}"
+            _retry=$((_retry * 2))
+            [ "${_retry}" -le "${RETRY_MAX}" ] || _retry=${RETRY_MAX}
+        fi
     done
 ) &
 
