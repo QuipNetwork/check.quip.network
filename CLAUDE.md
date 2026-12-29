@@ -137,7 +137,7 @@ check names matched nothing.
 | Registry | Image |
 |----------|-------|
 | Docker Hub | `carback1/check-quip-network:latest` / `:1.0.0` |
-| GitLab | `registry.gitlab.com/piqued/check.quip.network:latest` / `:1.0.0` |
+| GHCR | `ghcr.io/quipnetwork/check.quip.network:latest` |
 
 ## Key Dependencies
 
