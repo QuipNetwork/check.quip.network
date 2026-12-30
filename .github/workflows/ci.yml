@@ -58,7 +58,8 @@ jobs:
             runner: [self-hosted, linux, amd64, docker]
           - arch: arm64
             platform: linux/arm64
-            runner: [self-hosted, linux, arm64, docker]
+            # The Dockerfile cross-compiles, so no arm64 runner is needed.
+            runner: [self-hosted, linux, amd64, docker]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
